@@ -3,6 +3,7 @@
 #   plan     newest upstream commit, package version, already released?
 #   scripts  pull requests only: the tests of the auto-port's scripts
 #   package  package.yml: upstream's tests, the package, a smoke test
+#   required pull requests only: the one check main requires, green if the three above are
 #   release  only with the repository variable PUBLISH=true, on main, not for a dry run:
 #            tag v<pkgver>-<pkgrel>, assets <pkgname>-<pkgver>-<pkgrel>-x86_64.pkg.tar.zst and
 #            SHA256SUMS (the contract of the arch-pkg mirror); keeps the newest 10 releases
@@ -80,6 +81,19 @@ jobs:
       commit: ${{ needs.plan.outputs.commit }}
       pkgver: ${{ needs.plan.outputs.pkgver }}
       pkgfile: ${{ needs.plan.outputs.pkgfile }}
+
+  # The branch rules require this check by name, see https://github.com/nofuturekid/repo-standards
+  required:
+    needs: [plan, scripts, package]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
 
   release:
     needs: [plan, package]

@@ -503,8 +503,36 @@ jobs:
           name: findings-r${{ inputs.round }}
           path: ${{ runner.temp }}/out/
 
+  # GitHub holds the runs of a pull request opened with the workflow token, so build.yml's
+  # `required` never runs for the landing pull request. This status takes its place on the
+  # head. It is set only after the gate: a rejected head never carries a green `required`.
+  ci-status:
+    needs: [publish, ci, gate]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.ci.result != 'skipped' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD: ${{ needs.publish.outputs.head }}
+      CI_RESULT: ${{ needs.ci.result }}
+      CI_SHA: ${{ needs.ci.outputs.sha }}
+      GATE_OK: ${{ needs.gate.outputs.ok }}
+    steps:
+      - name: Set the required check on the head
+        run: |
+          [[ $HEAD =~ ^[0-9a-f]{40}$ ]]
+          state=failure
+          if [ "$CI_RESULT" = success ] && [ "$CI_SHA" = "$HEAD" ] && [ "$GATE_OK" = true ]; then state=success; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD" \
+            -f state="$state" -f context="required" \
+            -f description="Tests and build of this commit: $CI_RESULT, gate: ${GATE_OK:-none}" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
+
+  # Waits for ci-status: landing needs the check.
   summary:
-    needs: [port, publish, ci, review, gate]
+    needs: [port, publish, ci, review, gate, ci-status]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 5

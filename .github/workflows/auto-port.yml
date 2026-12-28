@@ -91,6 +91,7 @@ jobs:
       actions: read
       contents: write
       id-token: write
+      statuses: write
     uses: ./.github/workflows/auto-port-round.yml
     with:
       round: 1
@@ -110,6 +111,7 @@ jobs:
       actions: read
       contents: write
       id-token: write
+      statuses: write
     uses: ./.github/workflows/auto-port-round.yml
     with:
       round: 2
@@ -133,8 +135,11 @@ jobs:
     permissions:
       actions: write
       contents: write
+      pull-requests: write
     steps:
-      - name: Fast-forward main to the gated commit and build it
+      # GitHub signs the squash commit; the check "required" is the status the round set after
+      # the gate. The rules of main refuse a direct push by the workflow token.
+      - name: Merge the gated commit through a pull request and build it
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -144,7 +149,12 @@ jobs:
           [[ $HEAD =~ ^[0-9a-f]{40}$ ]]
           main=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
           [ "$main" = "$BASE" ] || { echo "::error::main moved to $main"; exit 1; }
-          gh api -X PATCH "repos/$GH_REPO/git/refs/heads/main" -f sha="$HEAD" -F force=false --silent
+          title="Port the patches to upstream ${UPSTREAM:0:8}"
+          gh pr create --base main --head "port/$UPSTREAM" --title "$title" \
+            --body "Automated port; tests, build, review and gate passed on $HEAD: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          pr=$(gh pr view "port/$UPSTREAM" --json number --jq .number)
+          gh api -X PUT "repos/$GH_REPO/pulls/$pr/merge" -f merge_method=squash -f sha="$HEAD" \
+            -f commit_title="$title (#$pr)" --silent
           gh workflow run build.yml --ref main
 
   cleanup:
