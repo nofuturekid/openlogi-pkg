@@ -13,3 +13,20 @@ index 1ddba0ab..d6d2159b 100644
          #[expect(
              clippy::match_same_arms,
              reason = "the tap is inert because its captured events are noise (see above), \
+diff --git a/crates/openlogi-core/src/binding/tests.rs b/crates/openlogi-core/src/binding/tests.rs
+index 30b767ff..c031d4e4 100644
+--- a/crates/openlogi-core/src/binding/tests.rs
++++ b/crates/openlogi-core/src/binding/tests.rs
+@@ -651,10 +651,10 @@ fn category_labels_are_nonempty() {
+ // ── Default binding ───────────────────────────────────────────────────────
+ 
+ #[test]
+-fn dpi_toggle_default_is_cycle_dpi_presets() {
++fn dpi_toggle_default_is_toggle_smartshift() {
+     assert_eq!(
+         default_binding(ButtonId::DpiToggle),
+-        Action::CycleDpiPresets
++        Action::ToggleSmartShift
+     );
+ }
+ 

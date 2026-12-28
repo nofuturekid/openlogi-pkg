@@ -19,7 +19,7 @@ _commit=6e55f3773c7e629d7a81d270532466c16395574d
 source=("openlogi::git+https://github.com/AprilNEA/OpenLogi.git#commit=$_commit"
         0001-default-dpi-toggle-to-smartshift.patch)
 sha256sums=('SKIP'
-            '9383cc93b8c4a922b1252e58b2c6e5a37758300436cb88c638b129d9eb71ccd6')
+            '51f17f61b22af952f2964c65a37424d41a3ee918ab9eb79c015d3e6d137972e6')
 
 # <last stable release>.r<commits since>.g<commit>: always newer than that release and older
 # than the next one. Beta tags are ignored.
