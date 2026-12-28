@@ -53,7 +53,12 @@ code does not compile, or a test fails), the build starts `auto-port.yml`, once 
 No human looks at a port before it is released. Upstream text can try to steer the Claude jobs; the
 gate limits that to the content of the patch files, and the review judges those.
 
-It needs the repository secret `ANTHROPIC_API_KEY`. To test it, run
+It stores no API key: GitHub's identity token is exchanged for a short-lived one (workload identity
+federation). The rule `openlogi-auto-port` in the Claude Console accepts only dispatched runs on `main`
+of this repository; its ids are in the repository variables `ANTHROPIC_FEDERATION_RULE_ID`,
+`ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID`.
+
+To test it, run
 `auto-port` by hand with an upstream commit and `dry_run`. To stop it, disable the workflow. To retry
 after it gave up, remove the label `auto-port` from the issue and run `build` again.
 

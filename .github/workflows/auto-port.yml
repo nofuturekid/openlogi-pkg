@@ -90,6 +90,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      id-token: write
     uses: ./.github/workflows/auto-port-round.yml
     with:
       round: 1
@@ -101,8 +102,6 @@ jobs:
       prev: ${{ needs.plan.outputs.prev }}
       pkgver: ${{ needs.plan.outputs.pkgver }}
       pkgfile: ${{ needs.plan.outputs.pkgfile }}
-    secrets:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
   round2:
     needs: [plan, round1]
@@ -110,6 +109,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      id-token: write
     uses: ./.github/workflows/auto-port-round.yml
     with:
       round: 2
@@ -122,8 +122,6 @@ jobs:
       prev: ${{ needs.plan.outputs.prev }}
       pkgver: ${{ needs.plan.outputs.pkgver }}
       pkgfile: ${{ needs.plan.outputs.pkgfile }}
-    secrets:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
   land:
     needs: [plan, round1, round2]
