@@ -1,0 +1,43 @@
+# Temporary: does a call through the Claude Agent SDK, signed in with workload
+# identity federation, use the organization's included API credit?
+name: agent-sdk-test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    env:
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+      ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+      ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ github.workspace }}/identity-token
+    steps:
+      - run: pip install --quiet claude-agent-sdk==0.2.205
+      - name: Fetch the identity token
+        run: |
+          umask 077
+          curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r .value > "$ANTHROPIC_IDENTITY_TOKEN_FILE"
+      - name: One small call
+        run: |
+          cat > call.py <<'PY'
+          import asyncio
+          from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+
+          async def main():
+              options = ClaudeAgentOptions(model="haiku", max_turns=1, tools=[], setting_sources=[])
+              async for message in query(prompt="Answer with the single word: works", options=options):
+                  if isinstance(message, ResultMessage):
+                      print("error:", message.is_error, "| cost:", message.total_cost_usd, "| result:", message.result)
+
+          asyncio.run(main())
+          PY
+          python3 call.py
