@@ -1,0 +1,182 @@
+# Tests and builds the package for one upstream commit. Called by build.yml and, as the gate
+# of a ported patch series (gate_ref), by auto-port-round.yml. Publishes nothing.
+#
+#   test     upstream's Linux test suite on the patched source
+#   build    the package, then a smoke test in a fresh container
+#
+# Upstream code runs only in containers, and no job here holds a write token.
+name: package
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      pkgver:
+        type: string
+        required: true
+      pkgfile:
+        type: string
+        required: true
+      gate_ref:
+        description: Take the patch files and the PKGBUILD from this commit
+        type: string
+        default: ""
+      suffix:
+        description: Appended to the artifact names
+        type: string
+        default: ""
+    outputs:
+      sha:
+        description: The commit whose patch files were built
+        value: ${{ jobs.build.outputs.sha }}
+      stage:
+        description: Where the build or, if it passed, the tests failed (ci/failure-excerpt.sh)
+        value: ${{ jobs.build.outputs.stage || jobs.test.outputs.stage }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # With pipefail, which the default shell lacks: tee must not hide a failure.
+    shell: bash
+
+env:
+  # Arch Linux base-devel, pinned by digest; every run upgrades it first (pacman -Syu).
+  ARCH_IMAGE: archlinux/archlinux:base-devel@sha256:004aee9ca67a29d92010f81d253fdb5a6e1369328f2a469387b4e19908346798
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    outputs:
+      stage: ${{ steps.excerpt.outputs.stage }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Auto-port gate: the commit under test may differ from the trusted checkout only in the
+      # series' patch files and the PKGBUILD (the same rule as ci/auto-port/gate.sh).
+      - &gate
+        name: Take the patch files and the PKGBUILD from the commit under test
+        if: inputs.gate_ref != ''
+        env:
+          REF: ${{ inputs.gate_ref }}
+        run: |
+          [[ $REF =~ ^[0-9a-f]{40}$ ]] || { echo "::error::gate_ref is not a commit id"; exit 1; }
+          git fetch -q --depth 3 origin "$REF"
+          mapfile -t series < <(bash ci/port/series.sh .)
+          while read -r path; do
+            if [ "$path" != PKGBUILD ] && ! grep -qxF "$path" < <(printf '%s\n' "${series[@]}"); then
+              echo "::error::$REF changes $path"
+              exit 1
+            fi
+          done < <(git diff --no-renames --name-only HEAD "$REF")
+          git -c core.symlinks=false checkout "$REF" -- PKGBUILD
+          for p in "${series[@]}"; do
+            rm -f "$p"
+            if git cat-file -e "$REF:$p" 2>/dev/null; then
+              git -c core.symlinks=false checkout "$REF" -- "$p"
+            fi
+          done
+          [ -z "$(find . -path ./.git -prune -o -type l -print)" ] || { echo "::error::symlink in the checkout"; exit 1; }
+          git diff --quiet "$REF" -- . || { echo "::error::the tree differs from $REF"; exit 1; }
+      # The containers get copies: nothing in them can touch the checkout.
+      - &prepare
+        name: Pin the PKGBUILD and separate the build tree
+        env:
+          COMMIT: ${{ inputs.commit }}
+          PKGVER: ${{ inputs.pkgver }}
+        run: |
+          mkdir -p "$RUNNER_TEMP"/{ci,pkg,out,dist,cache}
+          git archive HEAD ci | tar -xf - -C "$RUNNER_TEMP"
+          tar -cf - --exclude=./.git . | tar -xf - -C "$RUNNER_TEMP/pkg"
+          cd "$RUNNER_TEMP/pkg" && bash "$RUNNER_TEMP/ci/pin.sh" "$COMMIT" "$PKGVER"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift
+          df -h /
+      - name: Tests
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/pkg:/pkg" -v "$RUNNER_TEMP/cache:/cache" \
+            -v "$RUNNER_TEMP/out:/out" -v "$RUNNER_TEMP/ci:/ci:ro" \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" "$ARCH_IMAGE" bash /ci/in-container.sh test 2>&1 |
+            tee "$RUNNER_TEMP/build.log"
+      - name: Log excerpt
+        id: excerpt
+        if: failure()
+        run: |
+          bash "$RUNNER_TEMP/ci/failure-excerpt.sh" "$RUNNER_TEMP/build.log" >"$RUNNER_TEMP/excerpt.md"
+          echo "stage=$(sed -n '1s/^Stage: //p' "$RUNNER_TEMP/excerpt.md")" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: failure-test${{ inputs.suffix }}
+          path: ${{ runner.temp }}/excerpt.md
+          retention-days: 30
+
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 150
+    env:
+      PKGFILE: ${{ inputs.pkgfile }}
+    outputs:
+      stage: ${{ steps.excerpt.outputs.stage }}
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - *checkout
+      - *gate
+      - id: sha
+        env:
+          REF: ${{ inputs.gate_ref }}
+        run: echo "sha=${REF:-$(git rev-parse HEAD)}" | tee -a "$GITHUB_OUTPUT"
+      - *prepare
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cache
+          key: cargo-${{ inputs.commit }}
+          restore-keys: cargo-
+      - name: Build
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/pkg:/pkg" -v "$RUNNER_TEMP/cache:/cache" \
+            -v "$RUNNER_TEMP/out:/out" -v "$RUNNER_TEMP/ci:/ci:ro" \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" "$ARCH_IMAGE" bash /ci/in-container.sh build 2>&1 |
+            tee "$RUNNER_TEMP/build.log"
+          du -sh "$RUNNER_TEMP/cache"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && inputs.gate_ref == ''
+        with:
+          path: ${{ runner.temp }}/cache
+          key: cargo-${{ inputs.commit }}-${{ github.run_id }}
+      - name: Check the package file
+        run: |
+          cd "$RUNNER_TEMP/out"
+          ls -la
+          [ "$(find . -mindepth 1 | wc -l)" -eq 1 ] && [ -f "$PKGFILE" ] && [ ! -L "$PKGFILE" ] ||
+            { echo "::error::expected exactly $PKGFILE"; exit 1; }
+          cp -- "$PKGFILE" "$RUNNER_TEMP/dist/"
+      - name: Smoke test
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/ci:/ci:ro" -v "$RUNNER_TEMP/dist:/dist:ro" \
+            "$ARCH_IMAGE" bash /ci/smoke.sh 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+      - run: cd "$RUNNER_TEMP/dist" && sha256sum "$PKGFILE" | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openlogi-git-x86_64${{ inputs.suffix }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Log excerpt
+        id: excerpt
+        if: failure()
+        run: |
+          bash "$RUNNER_TEMP/ci/failure-excerpt.sh" "$RUNNER_TEMP/build.log" >"$RUNNER_TEMP/excerpt.md"
+          echo "stage=$(sed -n '1s/^Stage: //p' "$RUNNER_TEMP/excerpt.md")" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: failure-build${{ inputs.suffix }}
+          path: ${{ runner.temp }}/excerpt.md
+          retention-days: 30

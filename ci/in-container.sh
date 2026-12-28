@@ -28,6 +28,7 @@ build)
 test)
 	# The same tests as upstream's Linux CI, on the patched source.
 	run bash -c 'cd /pkg && makepkg --noconfirm --nobuild'
+	echo '==> Starting tests'
 	run bash -c 'cd /work/openlogi-git/src/openlogi &&
 		cargo test --frozen --workspace --exclude openlogi-desktop --target-dir /cache/target'
 	;;

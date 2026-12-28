@@ -1,0 +1,224 @@
+# Ports the patches when an upstream change breaks them: Claude Code ports the series to the
+# failed upstream commit, the full test and build run and a second, independent Claude review
+# check it, and if all of that holds the port lands on main and is built and released as
+# usual. No human gate; the README ("Auto-port") describes it. To stop it, disable this
+# workflow.
+#
+#   plan     the base commit, the package version of the upstream commit
+#   round1   auto-port-round.yml: port, publish (branch port/<upstream commit>), tests and
+#            build, review, gate
+#   round2   the single fix round, with round 1's findings
+#   land     fast-forwards main to the gated commit, then starts build.yml
+#   cleanup  deletes port/<upstream commit>
+#   report   comments the outcome on the failure issue
+#
+# Started by build.yml's report job, once per failure issue (label "auto-port"). A dry run,
+# and every run off main, stops after the gate: nothing lands.
+name: auto-port
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full id of the upstream commit to port to
+        type: string
+        required: true
+      failed_run:
+        description: Id of the failed build run (its log excerpts go to the porter)
+        type: string
+        default: ""
+      issue:
+        description: Number of the failure issue that gets the outcome
+        type: string
+        default: ""
+      dry_run:
+        description: Stop after the gate (always the case off main)
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: auto-port
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: ${{ inputs.commit }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.base.outputs.base }}
+      prev: ${{ steps.base.outputs.prev }}
+      dry_run: ${{ steps.base.outputs.dry_run }}
+      pkgver: ${{ steps.plan.outputs.pkgver }}
+      pkgfile: ${{ steps.plan.outputs.pkgfile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/plan.sh "$UPSTREAM"
+      - id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run || github.ref != 'refs/heads/main' }}
+          FAILED_RUN: ${{ inputs.failed_run }}
+          ISSUE: ${{ inputs.issue }}
+        run: |
+          [[ $FAILED_RUN =~ ^[0-9]*$ && $ISSUE =~ ^[0-9]*$ ]]
+          prev=$(sed -n 's/^_commit=//p' PKGBUILD)
+          [[ $prev =~ ^[0-9a-f]{40}$ ]]
+          if gh api "repos/$GITHUB_REPOSITORY/branches/port/$UPSTREAM" --silent 2>/dev/null; then
+            echo "::error::branch port/$UPSTREAM exists: delete it to port again"
+            exit 1
+          fi
+          {
+            echo "base=$(git rev-parse HEAD)"
+            echo "prev=$prev"
+            echo "dry_run=$DRY_RUN"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  round1:
+    needs: plan
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/auto-port-round.yml
+    with:
+      round: 1
+      base: ${{ needs.plan.outputs.base }}
+      base_ref: ${{ github.ref_name }}
+      dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
+      failed_run: ${{ inputs.failed_run }}
+      commit: ${{ inputs.commit }}
+      prev: ${{ needs.plan.outputs.prev }}
+      pkgver: ${{ needs.plan.outputs.pkgver }}
+      pkgfile: ${{ needs.plan.outputs.pkgfile }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  round2:
+    needs: [plan, round1]
+    if: ${{ !cancelled() && needs.round1.outputs.head != '' && needs.round1.outputs.ok != 'true' }}
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/auto-port-round.yml
+    with:
+      round: 2
+      head: ${{ needs.round1.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      base_ref: ${{ github.ref_name }}
+      dry_run: ${{ needs.plan.outputs.dry_run == 'true' }}
+      failed_run: ${{ inputs.failed_run }}
+      commit: ${{ inputs.commit }}
+      prev: ${{ needs.plan.outputs.prev }}
+      pkgver: ${{ needs.plan.outputs.pkgver }}
+      pkgfile: ${{ needs.plan.outputs.pkgfile }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  land:
+    needs: [plan, round1, round2]
+    if: >-
+      !cancelled() && needs.plan.outputs.dry_run == 'false' &&
+      (needs.round1.outputs.ok == 'true' || needs.round2.outputs.ok == 'true')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - name: Fast-forward main to the gated commit and build it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.round1.outputs.ok == 'true' && needs.round1.outputs.head || needs.round2.outputs.head }}
+        run: |
+          [[ $HEAD =~ ^[0-9a-f]{40}$ ]]
+          main=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          [ "$main" = "$BASE" ] || { echo "::error::main moved to $main"; exit 1; }
+          gh api -X PATCH "repos/$GH_REPO/git/refs/heads/main" -f sha="$HEAD" -F force=false --silent
+          gh workflow run build.yml --ref main
+
+  cleanup:
+    needs: [plan, round1, round2, land]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/port/$UPSTREAM" --silent || true
+
+  report:
+    needs: [plan, round1, round2, land]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # ci/auto-port/pr_body.py from the base commit, never from the port.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: port-r${{ needs.round2.outputs.head != '' && '2' || '1' }}
+          path: ${{ runner.temp }}/port
+      - name: Outcome
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ inputs.issue }}
+          DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+          LAND: ${{ needs.land.result }}
+          OK: ${{ needs.round1.outputs.ok == 'true' || needs.round2.outputs.ok == 'true' }}
+          REPRODUCED: ${{ needs.round1.outputs.reproduced }}
+          FAILED1: ${{ needs.round1.outputs.failed }}
+          FAILED2: ${{ needs.round2.outputs.failed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          status=0
+          if [ "$LAND" = success ]; then
+            outcome="Landed on main; the build and release follow, and the next success closes this issue."
+          elif [ "$OK" = true ] && [ "$DRY_RUN" = true ]; then
+            outcome="Dry run: every gate passed (patches reproduced unchanged: $REPRODUCED); nothing landed."
+          elif [ "$OK" = true ]; then
+            outcome="Every gate passed, but landing failed ($LAND), see the land job."
+            status=1
+          else
+            outcome=$(printf 'Gave up, nothing landed:\n\n%s\n\nNo second attempt while this issue is open and labelled auto-port.' \
+              "${FAILED2:-${FAILED1:-the port did not start}}")
+            status=1
+          fi
+          {
+            echo "## Auto-port onto upstream $UPSTREAM"
+            echo
+            echo "$outcome"
+            echo
+            echo "Run: $RUN_URL"
+            if [ -f "$RUNNER_TEMP/port/pr-body.md" ]; then
+              echo
+              echo "The porter's notes:"
+              echo
+              python3 -I ci/auto-port/pr_body.py "$RUNNER_TEMP/port/pr-body.md"
+            fi
+          } | tee "$RUNNER_TEMP/outcome.md" >>"$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" = false ] && [ -n "$ISSUE" ]; then
+            gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/outcome.md"
+          fi
+          exit $status

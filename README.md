@@ -18,7 +18,7 @@ there unless they also happen with an official release.
   restart of the agent. Opening closes a window that is already open and starts a new one, because a
   Wayland program cannot raise another program's window.
 
-A patch that no longer applies fails the build, which opens the issue "Build failed".
+When upstream breaks a patch, the [auto-port](#auto-port) repairs it.
 
 ## Builds
 
@@ -28,5 +28,33 @@ checks it in a fresh container. Releases are created only while the repository v
 
 The version is `<last stable release>.r<commits since>.g<commit>`. Raise `pkgrel` in the PKGBUILD to
 rebuild the same upstream commit after a packaging change.
+
+## Auto-port
+
+A failed build opens the issue "Build failed". If a patch may be the cause (it does not apply, the
+code does not compile, or a test fails), the build starts `auto-port.yml`, once per issue (label
+`auto-port`). The mechanism comes from
+[bambu-studio-pkg](https://github.com/nofuturekid/bambu-studio-pkg):
+
+1. **Port**: Claude Code applies the patches to the failed upstream commit, resolves conflicts and
+   fixes what the patches break. It has no shell, no network tool and a read-only token; git is
+   reachable only through the checked operations of `ci/port/port_mcp.py`. It can change or drop
+   patches, not add any.
+2. **Publish**, without Claude: takes only the patch files, derives the PKGBUILD from them
+   (`ci/auto-port/pkgbuild.py`) and commits both to `port/<upstream commit>`.
+3. **Test and build** of exactly that commit (`package.yml`, the same as every night).
+4. **Independent review** by a second Claude run that can only read: `MERGE` or `REJECT`.
+5. **Gate** (`ci/auto-port/gate.sh`, from `main`): tests and build passed, the review said `MERGE`,
+   nothing but the patches and the derived PKGBUILD differs, `main` has not moved.
+6. If something fails, one fix round with the findings, then it gives up. If all holds, `main` is
+   fast-forwarded to the port and the normal build releases it. The outcome is commented on the
+   issue.
+
+No human looks at a port before it is released. Upstream text can try to steer the Claude jobs; the
+gate limits that to the content of the patch files, and the review judges those.
+
+It needs the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`). To test it, run
+`auto-port` by hand with an upstream commit and `dry_run`. To stop it, disable the workflow. To retry
+after it gave up, remove the label `auto-port` from the issue and run `build` again.
 
 The packaging files are under the 0BSD license, OpenLogi itself is MIT or Apache-2.0.
