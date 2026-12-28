@@ -17,9 +17,12 @@ conflicts=(openlogi)
 # Rust does its own LTO (upstream's release profile); makepkg's flags only break the C parts.
 options=(!lto !debug)
 _commit=6e55f3773c7e629d7a81d270532466c16395574d
-source=("openlogi::git+https://github.com/AprilNEA/OpenLogi.git#commit=$_commit"
-        0001-default-dpi-toggle-to-smartshift.patch
-        0002-linux-tray-icon.patch)
+# One entry per line in this form: ci/port/series.sh and ci/auto-port/pkgbuild.py read it.
+source=(
+	"openlogi::git+https://github.com/AprilNEA/OpenLogi.git#commit=$_commit"
+	'0001-default-dpi-toggle-to-smartshift.patch'
+	'0002-linux-tray-icon.patch'
+)
 sha256sums=('SKIP'
             '51f17f61b22af952f2964c65a37424d41a3ee918ab9eb79c015d3e6d137972e6'
             '6f1bbf44cf7adaf7d4f91c260236e56c9ab134ef9b6038346d78a036944f8c5d')
@@ -34,8 +37,8 @@ pkgver() {
 
 prepare() {
   cd openlogi
-  patch -Np1 -i ../0001-default-dpi-toggle-to-smartshift.patch
-  patch -Np1 -i ../0002-linux-tray-icon.patch
+  patch -Np1 < "$srcdir"/0001-default-dpi-toggle-to-smartshift.patch
+  patch -Np1 < "$srcdir"/0002-linux-tray-icon.patch
   cargo fetch --locked --target x86_64-unknown-linux-gnu
 }
 

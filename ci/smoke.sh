@@ -2,6 +2,7 @@
 # Installs the package in a fresh Arch container and starts the parts that need no display.
 # Mounts: /dist (the package, read-only).
 set -euo pipefail
+echo '==> Smoke test'
 pacman-key --init
 pacman -Syu --noconfirm --disable-sandbox
 pacman -U --noconfirm --disable-sandbox /dist/*.pkg.tar.zst
