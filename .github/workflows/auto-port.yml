@@ -102,7 +102,7 @@ jobs:
       pkgver: ${{ needs.plan.outputs.pkgver }}
       pkgfile: ${{ needs.plan.outputs.pkgfile }}
     secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
   round2:
     needs: [plan, round1]
@@ -123,7 +123,7 @@ jobs:
       pkgver: ${{ needs.plan.outputs.pkgver }}
       pkgfile: ${{ needs.plan.outputs.pkgfile }}
     secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
   land:
     needs: [plan, round1, round2]

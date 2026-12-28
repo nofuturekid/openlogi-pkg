@@ -53,7 +53,7 @@ code does not compile, or a test fails), the build starts `auto-port.yml`, once 
 No human looks at a port before it is released. Upstream text can try to steer the Claude jobs; the
 gate limits that to the content of the patch files, and the review judges those.
 
-It needs the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`). To test it, run
+It needs the repository secret `ANTHROPIC_API_KEY`. To test it, run
 `auto-port` by hand with an upstream commit and `dry_run`. To stop it, disable the workflow. To retry
 after it gave up, remove the label `auto-port` from the issue and run `build` again.
 
