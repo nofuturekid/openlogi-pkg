@@ -1,0 +1,5 @@
+/src/
+/pkg/
+/openlogi/
+*.pkg.tar.zst
+*.log

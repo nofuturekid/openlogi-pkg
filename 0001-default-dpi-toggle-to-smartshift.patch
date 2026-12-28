@@ -1,0 +1,15 @@
+diff --git a/crates/openlogi-core/src/binding/defaults.rs b/crates/openlogi-core/src/binding/defaults.rs
+index 1ddba0ab..d6d2159b 100644
+--- a/crates/openlogi-core/src/binding/defaults.rs
++++ b/crates/openlogi-core/src/binding/defaults.rs
+@@ -58,7 +58,9 @@ pub fn default_binding(button: ButtonId) -> Action {
+         // them as seeds would make the capture plan skip their HID++ diversion.
+         ButtonId::Back => Action::MouseBack,
+         ButtonId::Forward => Action::MouseForward,
+-        ButtonId::DpiToggle => Action::CycleDpiPresets,
++        // openlogi-pkg: the button behind the MX Master wheel is always diverted, and
++        // without DPI presets the upstream default (CycleDpiPresets) does nothing (#2083).
++        ButtonId::DpiToggle => Action::ToggleSmartShift,
+         #[expect(
+             clippy::match_same_arms,
+             reason = "the tap is inert because its captured events are noise (see above), \
