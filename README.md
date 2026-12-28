@@ -11,6 +11,12 @@ there unless they also happen with an official release.
   SmartShift by default instead of cycling DPI presets, which does nothing without presets
   ([#2083](https://github.com/AprilNEA/OpenLogi/issues/2083)). Side effect: a dedicated DPI button
   on other mice has the same new default. Bindings set in the app are not affected.
+- `0002-linux-tray-icon.patch`: a tray icon on Linux
+  ([#2131](https://github.com/AprilNEA/OpenLogi/issues/2131)) that lists the devices with their
+  battery, opens the main window and quits OpenLogi. GNOME shows it only with the AppIndicator
+  extension. `show_in_menu_bar = false` under `[app_settings]` in `config.toml` turns it off after a
+  restart of the agent. Opening closes a window that is already open and starts a new one, because a
+  Wayland program cannot raise another program's window.
 
 A patch that no longer applies fails the build, which opens the issue "Build failed".
 

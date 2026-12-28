@@ -1,0 +1,626 @@
+Linux tray icon (upstream request: https://github.com/AprilNEA/OpenLogi/issues/2131)
+
+A StatusNotifierItem with a DBusMenu, served by the agent through zbus, which it already
+uses: the devices with their battery, "Show Main Window" and "Quit OpenLogi". Almost
+everything is in the new file tray_linux.rs, so that upstream changes rarely conflict. The
+existing setting show_in_menu_bar turns it off (read when the agent starts). To be dropped
+once upstream has a Linux tray icon of its own.
+
+diff --git a/crates/openlogi-agent/src/lifecycle.rs b/crates/openlogi-agent/src/lifecycle.rs
+index 53d9baea..252270dc 100644
+--- a/crates/openlogi-agent/src/lifecycle.rs
++++ b/crates/openlogi-agent/src/lifecycle.rs
+@@ -234,6 +234,8 @@ impl Wanted {
+             });
+             tokio::spawn(crate::tray::watch_attention(core.observable.subscribe()));
+         }
++        #[cfg(target_os = "linux")]
++        crate::tray_linux::spawn(core.observable.subscribe());
+         #[cfg(target_os = "macos")]
+         armed_session::record();
+         overlay::spawn();
+diff --git a/crates/openlogi-agent/src/main.rs b/crates/openlogi-agent/src/main.rs
+index 69157ebc..1238d4e8 100644
+--- a/crates/openlogi-agent/src/main.rs
++++ b/crates/openlogi-agent/src/main.rs
+@@ -44,12 +44,23 @@ mod takeover;
+ mod tray;
+ // The menu-bar menu's platform-free model. Only the macOS tray draws it so
+ // far; tests build it everywhere, since nothing in it is platform code.
+-#[cfg(any(target_os = "macos", test))]
++#[cfg(any(target_os = "macos", target_os = "linux", test))]
++#[cfg_attr(
++    all(target_os = "linux", not(test)),
++    expect(
++        dead_code,
++        unused_imports,
++        reason = "the Linux menu draws only the device rows"
++    )
++)]
+ mod tray_model;
+ #[cfg(target_os = "windows")]
+ mod tray_windows;
+ mod virtual_keyboard;
+ 
++#[cfg(target_os = "linux")]
++mod tray_linux;
++
+ use openlogi_core::config::Config;
+ use tracing::{info, warn};
+ 
+diff --git a/crates/openlogi-agent/src/tray_linux.rs b/crates/openlogi-agent/src/tray_linux.rs
+new file mode 100644
+index 00000000..8f2eecff
+--- /dev/null
++++ b/crates/openlogi-agent/src/tray_linux.rs
+@@ -0,0 +1,570 @@
++//! The agent's Linux tray icon: a StatusNotifierItem with a DBusMenu.
++//!
++//! Desktops draw the icon and the menu themselves (KDE, Dank Material Shell,
++//! waybar, GNOME with the AppIndicator extension); this module only publishes
++//! both on the session bus. The menu lists every device with its battery, from
++//! the shared [`crate::tray_model`], then "Show Main Window" (also the click
++//! action) and "Quit OpenLogi".
++//!
++//! Nothing here is fatal: without a session bus or a tray host the agent works
++//! as before, and the item registers as soon as a host appears.
++
++#![expect(
++    clippy::unused_self,
++    clippy::used_underscore_binding,
++    reason = "the D-Bus interfaces fix each method's receiver and arguments"
++)]
++
++use std::collections::HashMap;
++use std::sync::{Mutex, PoisonError};
++use std::time::Duration;
++
++use futures::StreamExt as _;
++use openlogi_core::config::Config;
++use openlogi_ipc::Observation;
++use sysinfo::{Pid, ProcessesToUpdate, Signal, System};
++use tokio::sync::watch;
++use tracing::{debug, info, warn};
++use zbus::object_server::SignalEmitter;
++use zbus::zvariant::{ObjectPath, OwnedValue, Structure, Value};
++use zbus::{Connection, fdo, interface, proxy};
++
++use crate::tray_model::{Detail, TrayMenu, battery_text};
++
++const ITEM_PATH: &str = "/StatusNotifierItem";
++const MENU_PATH: &str = "/StatusNotifierItem/Menu";
++/// The app icon every Linux package installs into the hicolor theme.
++const ICON: &str = "openlogi";
++const GUI_BINARY: &str = "openlogi-desktop";
++
++const ID_ROOT: i32 = 0;
++const ID_SHOW: i32 = 1;
++const ID_QUIT: i32 = 2;
++const ID_SEPARATOR: i32 = 3;
++/// Device rows count up from here.
++const ID_FIRST_DEVICE: i32 = 100;
++
++type Properties = HashMap<String, OwnedValue>;
++/// `(ia{sv}av)`: a menu item with its children.
++type Layout = (i32, Properties, Vec<OwnedValue>);
++/// `(sa(iiay)ss)`: icon name, icon pixmaps, title, text.
++type ToolTip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
++
++#[proxy(
++    interface = "org.kde.StatusNotifierWatcher",
++    default_service = "org.kde.StatusNotifierWatcher",
++    default_path = "/StatusNotifierWatcher",
++    gen_blocking = false
++)]
++trait StatusNotifierWatcher {
++    fn register_status_notifier_item(&self, service: &str) -> zbus::Result<()>;
++}
++
++/// Host the tray icon for the agent's lifetime. No-op when the user disabled
++/// it (`show_in_menu_bar`; as on Windows, read once per agent launch).
++pub fn spawn(changes: watch::Receiver<Observation>) {
++    let config = load_config();
++    if !config.app_settings.show_in_menu_bar {
++        info!("tray icon disabled by preference");
++        return;
++    }
++    tokio::spawn(async move {
++        if let Err(error) = run(changes, config).await {
++            warn!(%error, "no tray icon");
++        }
++    });
++}
++
++fn load_config() -> Config {
++    Config::load_or_default().unwrap_or_else(|error| {
++        warn!(%error, "tray: could not load config.toml; using defaults");
++        Config::default()
++    })
++}
++
++async fn run(mut changes: watch::Receiver<Observation>, mut config: Config) -> zbus::Result<()> {
++    let mut revision = changes.borrow().snapshot.config_revision;
++    let mut rows = device_rows(&TrayMenu::new(
++        &changes.borrow_and_update().snapshot,
++        &config,
++    ));
++    let connection = zbus::connection::Builder::session()?
++        .serve_at(
++            ITEM_PATH,
++            Item {
++                tooltip: rows.join("\n"),
++                activation_token: None,
++            },
++        )?
++        .serve_at(
++            MENU_PATH,
++            Menu {
++                rows: rows.clone(),
++                revision: 1,
++            },
++        )?
++        .build()
++        .await?;
++
++    let watcher = StatusNotifierWatcherProxy::new(&connection).await?;
++    // Subscribed before the first attempt, so a host that starts in between is
++    // not missed. It also covers a restarted shell, which forgets every item.
++    let mut owners = watcher.inner().receive_owner_changed().await?;
++    register(&connection, &watcher).await;
++
++    loop {
++        tokio::select! {
++            Some(owner) = owners.next() => {
++                if owner.is_some() {
++                    register(&connection, &watcher).await;
++                }
++            }
++            alive = changes.changed() => {
++                if alive.is_err() {
++                    return Ok(());
++                }
++                let next = {
++                    let observation = changes.borrow_and_update();
++                    if observation.snapshot.config_revision != revision {
++                        revision = observation.snapshot.config_revision;
++                        config = load_config();
++                    }
++                    device_rows(&TrayMenu::new(&observation.snapshot, &config))
++                };
++                if next != rows {
++                    rows = next;
++                    publish(&connection, &rows).await?;
++                }
++            }
++        }
++    }
++}
++
++async fn register(connection: &Connection, watcher: &StatusNotifierWatcherProxy<'_>) {
++    let Some(name) = connection.unique_name() else {
++        return;
++    };
++    match watcher.register_status_notifier_item(name.as_str()).await {
++        Ok(()) => info!("tray icon registered"),
++        Err(error) => debug!(%error, "no tray host yet"),
++    }
++}
++
++async fn publish(connection: &Connection, rows: &[String]) -> zbus::Result<()> {
++    let server = connection.object_server();
++    let item = server.interface::<_, Item>(ITEM_PATH).await?;
++    item.get_mut().await.tooltip = rows.join("\n");
++    Item::new_tool_tip(item.signal_emitter()).await?;
++
++    let menu = server.interface::<_, Menu>(MENU_PATH).await?;
++    let revision = {
++        let mut menu = menu.get_mut().await;
++        menu.rows = rows.to_vec();
++        menu.revision = menu.revision.wrapping_add(1);
++        menu.revision
++    };
++    Menu::layout_updated(menu.signal_emitter(), revision, ID_ROOT).await
++}
++
++/// One line per device: "MX Master 3 · 80%", "MX Keys · Offline".
++fn device_rows(menu: &TrayMenu) -> Vec<String> {
++    menu.devices
++        .iter()
++        .map(|device| match device.detail() {
++            Some(Detail::Battery(battery)) => {
++                format!("{} · {}", device.name, battery_text(&battery))
++            }
++            Some(Detail::Text(text)) => format!("{} · {text}", device.name),
++            None => device.name.clone(),
++        })
++        .collect()
++}
++
++/// The icon.
++struct Item {
++    tooltip: String,
++    /// Handed over by the host right before a click, so that the compositor
++    /// lets the window we open take the focus.
++    activation_token: Option<String>,
++}
++
++#[interface(name = "org.kde.StatusNotifierItem")]
++impl Item {
++    #[zbus(property)]
++    fn category(&self) -> &'static str {
++        "Hardware"
++    }
++
++    #[zbus(property)]
++    fn id(&self) -> &'static str {
++        "openlogi"
++    }
++
++    #[zbus(property)]
++    fn title(&self) -> &'static str {
++        "OpenLogi"
++    }
++
++    #[zbus(property)]
++    fn status(&self) -> &'static str {
++        "Active"
++    }
++
++    #[zbus(property)]
++    fn icon_name(&self) -> &'static str {
++        ICON
++    }
++
++    #[zbus(property)]
++    fn tool_tip(&self) -> ToolTip {
++        (
++            String::new(),
++            Vec::new(),
++            "OpenLogi".to_owned(),
++            self.tooltip.clone(),
++        )
++    }
++
++    #[zbus(property)]
++    fn item_is_menu(&self) -> bool {
++        false
++    }
++
++    #[zbus(property)]
++    fn menu(&self) -> ObjectPath<'static> {
++        ObjectPath::from_static_str_unchecked(MENU_PATH)
++    }
++
++    fn provide_xdg_activation_token(&mut self, token: String) {
++        self.activation_token = Some(token);
++    }
++
++    fn activate(&mut self, _x: i32, _y: i32) {
++        show_gui(self.activation_token.take());
++    }
++
++    fn secondary_activate(&mut self, _x: i32, _y: i32) {
++        show_gui(self.activation_token.take());
++    }
++
++    #[zbus(signal)]
++    async fn new_tool_tip(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
++}
++
++/// The icon's menu.
++struct Menu {
++    rows: Vec<String>,
++    revision: u32,
++}
++
++impl Menu {
++    /// Every item below the root, in order.
++    fn ids(&self) -> Vec<i32> {
++        let mut ids: Vec<i32> = (ID_FIRST_DEVICE..).take(self.rows.len()).collect();
++        if !ids.is_empty() {
++            ids.push(ID_SEPARATOR);
++        }
++        ids.extend([ID_SHOW, ID_QUIT]);
++        ids
++    }
++
++    /// What `id` shows, or `None` for an item this menu does not have.
++    fn properties(&self, id: i32) -> Option<Properties> {
++        let label = |text: &str| {
++            // An underscore marks a keyboard mnemonic; a doubled one is itself.
++            HashMap::from([("label".to_owned(), text.replace('_', "__").into())])
++        };
++        let properties: HashMap<String, Value<'static>> = match id {
++            ID_ROOT => HashMap::from([("children-display".to_owned(), "submenu".into())]),
++            ID_SHOW => label(&rust_i18n::t!("app.show_main_window")),
++            ID_QUIT => label(&rust_i18n::t!("app.quit_openlogi")),
++            ID_SEPARATOR if !self.rows.is_empty() => {
++                HashMap::from([("type".to_owned(), "separator".into())])
++            }
++            _ => {
++                let row = usize::try_from(id.checked_sub(ID_FIRST_DEVICE)?).ok()?;
++                let mut properties = label(self.rows.get(row)?);
++                properties.insert("enabled".to_owned(), false.into());
++                properties
++            }
++        };
++        properties
++            .into_iter()
++            .map(|(key, value)| Some((key, OwnedValue::try_from(value).ok()?)))
++            .collect()
++    }
++}
++
++#[interface(name = "com.canonical.dbusmenu")]
++impl Menu {
++    #[zbus(property)]
++    fn version(&self) -> u32 {
++        3
++    }
++
++    #[zbus(property)]
++    fn status(&self) -> &'static str {
++        "normal"
++    }
++
++    #[zbus(property)]
++    fn text_direction(&self) -> &'static str {
++        "ltr"
++    }
++
++    #[zbus(property)]
++    fn icon_theme_path(&self) -> Vec<String> {
++        Vec::new()
++    }
++
++    fn get_layout(
++        &self,
++        parent_id: i32,
++        recursion_depth: i32,
++        _property_names: Vec<String>,
++    ) -> fdo::Result<(u32, Layout)> {
++        let properties = self
++            .properties(parent_id)
++            .ok_or_else(|| no_item(parent_id))?;
++        let mut children = Vec::new();
++        if parent_id == ID_ROOT && recursion_depth != 0 {
++            for id in self.ids() {
++                let child = (
++                    id,
++                    self.properties(id).ok_or_else(|| no_item(id))?,
++                    Vec::<OwnedValue>::new(),
++                );
++                let child = OwnedValue::try_from(Value::from(Structure::from(child)))
++                    .map_err(|error| fdo::Error::Failed(error.to_string()))?;
++                children.push(child);
++            }
++        }
++        Ok((self.revision, (parent_id, properties, children)))
++    }
++
++    fn get_group_properties(
++        &self,
++        ids: Vec<i32>,
++        _property_names: Vec<String>,
++    ) -> Vec<(i32, Properties)> {
++        let ids = if ids.is_empty() { self.ids() } else { ids };
++        ids.into_iter()
++            .filter_map(|id| Some((id, self.properties(id)?)))
++            .collect()
++    }
++
++    fn get_property(&self, id: i32, name: &str) -> fdo::Result<OwnedValue> {
++        self.properties(id)
++            .and_then(|mut properties| properties.remove(name))
++            .ok_or_else(|| no_item(id))
++    }
++
++    fn event(&self, id: i32, event_id: &str, _data: Value<'_>, _timestamp: u32) {
++        if event_id == "clicked" {
++            clicked(id);
++        }
++    }
++
++    fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
++        for (id, event_id, _, _) in events {
++            if event_id == "clicked" {
++                clicked(id);
++            }
++        }
++        Vec::new()
++    }
++
++    fn about_to_show(&self, _id: i32) -> bool {
++        false
++    }
++
++    fn about_to_show_group(&self, _ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
++        (Vec::new(), Vec::new())
++    }
++
++    #[zbus(signal)]
++    async fn layout_updated(
++        emitter: &SignalEmitter<'_>,
++        revision: u32,
++        parent: i32,
++    ) -> zbus::Result<()>;
++}
++
++fn no_item(id: i32) -> fdo::Error {
++    fdo::Error::InvalidArgs(format!("no menu item {id}"))
++}
++
++fn clicked(id: i32) {
++    match id {
++        ID_SHOW => show_gui(None),
++        ID_QUIT => on_worker("quit", quit),
++        _ => {}
++    }
++}
++
++/// Run `work` off the bus connection's thread, which has to answer the host.
++fn on_worker(name: &'static str, work: impl FnOnce() + Send + 'static) {
++    /// One click at a time: a double click must not start two windows.
++    static BUSY: Mutex<()> = Mutex::new(());
++    let spawned = std::thread::Builder::new()
++        .name(format!("openlogi-tray-{name}"))
++        .spawn(move || {
++            let _busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
++            work();
++        });
++    if let Err(error) = spawned {
++        warn!(%error, name, "tray: could not start a worker thread");
++    }
++}
++
++fn show_gui(activation_token: Option<String>) {
++    on_worker("show", move || {
++        // A Wayland client cannot raise another program's window, and a second
++        // instance exits at once. The window keeps no unsaved state, so a new
++        // one is how a hidden one comes to the front.
++        if !end_gui() {
++            warn!("tray: the running window did not close");
++            return;
++        }
++        start_gui(activation_token);
++    });
++}
++
++/// Start the GUI next to this agent, as a unit of its own: as a plain child it
++/// would be stopped together with the agent's service.
++fn start_gui(activation_token: Option<String>) {
++    let Some(gui) = std::env::current_exe()
++        .ok()
++        .and_then(|agent| Some(agent.parent()?.join(GUI_BINARY)))
++    else {
++        warn!("tray: could not resolve the agent's own path");
++        return;
++    };
++    let mut command = std::process::Command::new("systemd-run");
++    command.args(["--user", "--quiet", "--collect"]);
++    if let Some(token) = activation_token {
++        command.arg(format!("--setenv=XDG_ACTIVATION_TOKEN={token}"));
++    }
++    match command.arg("--").arg(&gui).status() {
++        Ok(status) if status.success() => info!("tray: opened the main window"),
++        Ok(status) => warn!(%status, "tray: systemd-run could not open the main window"),
++        Err(error) => warn!(%error, "tray: could not run systemd-run"),
++    }
++}
++
++/// End this user's GUI processes and wait until they are gone. `false` when
++/// one outlives the wait.
++fn end_gui() -> bool {
++    for _ in 0..40 {
++        let mut system = System::new();
++        system.refresh_processes(ProcessesToUpdate::All, true);
++        let running: Vec<_> = system
++            .processes()
++            .values()
++            .filter(|process| process.thread_kind().is_none())
++            // Another user's `exe` is unreadable, so this is ours only.
++            .filter(|process| process.exe().is_some_and(is_gui))
++            .collect();
++        if running.is_empty() {
++            return true;
++        }
++        for process in running {
++            process.kill_with(Signal::Term);
++        }
++        std::thread::sleep(Duration::from_millis(50));
++    }
++    false
++}
++
++/// Whether `exe` is the GUI, also after a package update replaced the file.
++fn is_gui(exe: &std::path::Path) -> bool {
++    exe.file_name()
++        .and_then(|name| name.to_str())
++        .is_some_and(|name| name.trim_end_matches(" (deleted)") == GUI_BINARY)
++}
++
++/// Quit the whole app: the GUI first, because its connection retry would start
++/// the agent again, then this agent through its own `SIGTERM` path, which
++/// releases the devices and exits cleanly, so systemd does not restart it.
++fn quit() {
++    info!("tray: quit");
++    end_gui();
++    let pid = Pid::from_u32(std::process::id());
++    let mut system = System::new();
++    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
++    let asked = system
++        .process(pid)
++        .and_then(|agent| agent.kill_with(Signal::Term));
++    if asked != Some(true) {
++        warn!("tray: could not ask the agent to quit");
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::path::Path;
++
++    use super::{ID_FIRST_DEVICE, ID_QUIT, ID_ROOT, ID_SEPARATOR, ID_SHOW, Menu, is_gui};
++
++    fn menu(rows: &[&str]) -> Menu {
++        Menu {
++            rows: rows.iter().map(|&row| row.to_owned()).collect(),
++            revision: 1,
++        }
++    }
++
++    #[test]
++    fn devices_come_first_and_cannot_be_clicked() {
++        let menu = menu(&["MX_Master · 80%", "Keys"]);
++        assert_eq!(
++            menu.ids(),
++            [
++                ID_FIRST_DEVICE,
++                ID_FIRST_DEVICE + 1,
++                ID_SEPARATOR,
++                ID_SHOW,
++                ID_QUIT
++            ]
++        );
++        let row = menu.properties(ID_FIRST_DEVICE).expect("first device row");
++        assert_eq!(
++            row.get("label").and_then(|v| v.downcast_ref::<&str>().ok()),
++            Some("MX__Master · 80%"),
++            "a single underscore would be drawn as a mnemonic"
++        );
++        assert_eq!(
++            row.get("enabled")
++                .and_then(|v| v.downcast_ref::<bool>().ok()),
++            Some(false)
++        );
++    }
++
++    #[test]
++    fn without_devices_only_show_and_quit_remain() {
++        let menu = menu(&[]);
++        assert_eq!(menu.ids(), [ID_SHOW, ID_QUIT]);
++        assert!(menu.properties(ID_SEPARATOR).is_none());
++        assert!(menu.properties(ID_FIRST_DEVICE).is_none());
++        assert!(menu.properties(i32::MIN).is_none());
++    }
++
++    #[test]
++    fn the_host_gets_the_wire_types_it_expects() {
++        let (_, (id, _, children)) = menu(&["Mouse"])
++            .get_layout(ID_ROOT, -1, Vec::new())
++            .expect("root layout");
++        assert_eq!(id, ID_ROOT);
++        assert_eq!(children.len(), 4);
++        for child in children {
++            assert_eq!(child.value_signature().to_string(), "(ia{sv}av)");
++        }
++    }
++
++    #[test]
++    fn only_the_gui_is_ended_before_a_new_window() {
++        assert!(is_gui(Path::new("/usr/bin/openlogi-desktop")));
++        assert!(is_gui(Path::new("/usr/bin/openlogi-desktop (deleted)")));
++        assert!(!is_gui(Path::new("/usr/bin/openlogi-agent")));
++        assert!(!is_gui(Path::new("/usr/bin/openlogi")));
++    }
++}
