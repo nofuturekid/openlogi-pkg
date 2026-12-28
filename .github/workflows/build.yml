@@ -127,7 +127,7 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          issue=$(gh issue list --state open --author app/github-actions --json number,title \
+          issue=$(gh issue list --state open --author 'github-actions[bot]' --json number,title \
             --jq '[.[] | select(.title == "Build failed")][0].number // empty')
           if [ "$FAILED" = true ]; then
             if [ -z "$issue" ]; then
