@@ -3,7 +3,7 @@
 # .github/workflows/build.yml, which replaces _commit and pkgver in its own copy (ci/pin.sh);
 # nothing is committed back.
 pkgname=openlogi-git
-pkgver=0.9.0.r223.g6e55f377
+pkgver=0.9.1.r37.gc1eeb4de
 pkgrel=2
 pkgdesc='Local-first companion for Logitech HID++ devices (development snapshot)'
 arch=(x86_64)
@@ -16,7 +16,7 @@ provides=("openlogi=$pkgver")
 conflicts=(openlogi)
 # Rust does its own LTO (upstream's release profile); makepkg's flags only break the C parts.
 options=(!lto !debug)
-_commit=6e55f3773c7e629d7a81d270532466c16395574d
+_commit=c1eeb4de3a60cc2f5e073feffb48b52fa56c021e
 # One entry per line in this form: ci/port/series.sh and ci/auto-port/pkgbuild.py read it.
 source=(
 	"openlogi::git+https://github.com/AprilNEA/OpenLogi.git#commit=$_commit"
@@ -24,8 +24,8 @@ source=(
 	'0002-linux-tray-icon.patch'
 )
 sha256sums=('SKIP'
-            '51f17f61b22af952f2964c65a37424d41a3ee918ab9eb79c015d3e6d137972e6'
-            '6f1bbf44cf7adaf7d4f91c260236e56c9ab134ef9b6038346d78a036944f8c5d')
+            'b046d884bd48ba0db2c915628e8e6a19f41390b31a1d902a9ee30c12eaee179a'
+            'f946d041b40eccefd40d9724a8cd6e98f8b2812b83324368801f2eb36436c6fc')
 
 # <last stable release>.r<commits since>.g<commit>: always newer than that release and older
 # than the next one. Beta tags are ignored.
