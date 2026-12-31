@@ -7,10 +7,10 @@ existing setting show_in_menu_bar turns it off (read when the agent starts). To 
 once upstream has a Linux tray icon of its own.
 
 diff --git a/crates/openlogi-agent/src/lifecycle.rs b/crates/openlogi-agent/src/lifecycle.rs
-index 53d9baea..252270dc 100644
+index 8ac1e70d..3ceb2638 100644
 --- a/crates/openlogi-agent/src/lifecycle.rs
 +++ b/crates/openlogi-agent/src/lifecycle.rs
-@@ -234,6 +234,8 @@ impl Wanted {
+@@ -222,6 +222,8 @@ impl Wanted {
              });
              tokio::spawn(crate::tray::watch_attention(core.observable.subscribe()));
          }
@@ -20,13 +20,13 @@ index 53d9baea..252270dc 100644
          armed_session::record();
          overlay::spawn();
 diff --git a/crates/openlogi-agent/src/main.rs b/crates/openlogi-agent/src/main.rs
-index 69157ebc..1238d4e8 100644
+index 0e35fec9..29350e60 100644
 --- a/crates/openlogi-agent/src/main.rs
 +++ b/crates/openlogi-agent/src/main.rs
-@@ -44,12 +44,23 @@ mod takeover;
+@@ -43,12 +43,23 @@ mod takeover;
  mod tray;
- // The menu-bar menu's platform-free model. Only the macOS tray draws it so
- // far; tests build it everywhere, since nothing in it is platform code.
+ // Only the macOS tray draws it so far; tests build it everywhere, since nothing
+ // in it is platform code.
 -#[cfg(any(target_os = "macos", test))]
 +#[cfg(any(target_os = "macos", target_os = "linux", test))]
 +#[cfg_attr(

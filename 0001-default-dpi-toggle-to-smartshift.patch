@@ -1,8 +1,8 @@
 diff --git a/crates/openlogi-core/src/binding/defaults.rs b/crates/openlogi-core/src/binding/defaults.rs
-index 1ddba0ab..d6d2159b 100644
+index 634b31d1..10ceb72f 100644
 --- a/crates/openlogi-core/src/binding/defaults.rs
 +++ b/crates/openlogi-core/src/binding/defaults.rs
-@@ -58,7 +58,9 @@ pub fn default_binding(button: ButtonId) -> Action {
+@@ -52,7 +52,9 @@ pub fn default_binding(button: ButtonId) -> Action {
          // them as seeds would make the capture plan skip their HID++ diversion.
          ButtonId::Back => Action::MouseBack,
          ButtonId::Forward => Action::MouseForward,
@@ -14,11 +14,11 @@ index 1ddba0ab..d6d2159b 100644
              clippy::match_same_arms,
              reason = "the tap is inert because its captured events are noise (see above), \
 diff --git a/crates/openlogi-core/src/binding/tests.rs b/crates/openlogi-core/src/binding/tests.rs
-index 30b767ff..c031d4e4 100644
+index 5a22e1b7..9107460c 100644
 --- a/crates/openlogi-core/src/binding/tests.rs
 +++ b/crates/openlogi-core/src/binding/tests.rs
-@@ -651,10 +651,10 @@ fn category_labels_are_nonempty() {
- // ── Default binding ───────────────────────────────────────────────────────
+@@ -623,10 +623,10 @@ fn category_labels_are_nonempty() {
+ }
  
  #[test]
 -fn dpi_toggle_default_is_cycle_dpi_presets() {
